@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hatch Character</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #f5f0eb;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    height: 100vh;
+  }
+  canvas { display: block; }
+  #controls {
+    position: fixed;
+    bottom: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 14px 22px;
+    background: rgba(255,255,255,0.72);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-radius: 22px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.07);
+    z-index: 10;
+    max-width: 90vw;
+  }
+  .btn {
+    padding: 9px 18px; border: none; border-radius: 14px;
+    font-size: 14px; font-weight: 600; cursor: pointer;
+    transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+    background: rgba(255,255,255,0.85); color: #6a5a4a;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+  }
+  .btn:hover { transform: translateY(-2px) scale(1.05); box-shadow: 0 6px 20px rgba(0,0,0,0.1); }
+  .btn:active { transform: scale(0.95); }
+  .btn.active {
+    background: linear-gradient(135deg, #f0c8a0, #e2a878);
+    color: white; box-shadow: 0 4px 16px rgba(226,168,120,0.4);
+  }
+  #expression-label {
+    position: fixed; top: 28px; left: 50%; transform: translateX(-50%);
+    font-size: 16px; font-weight: 600; color: #9a8a7a;
+    letter-spacing: 1.5px; text-transform: uppercase; opacity: 0.6;
+  }
+</style>
+</head>
+<body>
+<div id="expression-label">HAPPY</div>
+<div id="controls">
+  <button class="btn active" data-expr="happy">Happy</button>
+  <button class="btn" data-expr="laugh">Laugh</button>
+  <button class="btn" data-expr="cry">Cry</button>
+  <button class="btn" data-expr="talk">Talk</button>
+  <button class="btn" data-expr="surprise">Surprise</button>
+  <button class="btn" data-expr="angry">Angry</button>
+  <button class="btn" data-expr="sleep">Sleep</button>
+  <button class="btn" data-expr="love">Love</button>
+  <button class="btn" data-expr="silly">Silly</button>
+  <button class="btn" data-expr="weather">Weather</button>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.162.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ══════════════════════════════════════════════
+   SCENE / CAMERA / RENDERER
+   ══════════════════════════════════════════════ */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf5f0eb);
+
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.8, 6);
+camera.lookAt(0, 0.5, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild(renderer.domElement);
+
+/* ══════════════════════════════════════════════
+   LIGHTING — soft, warm, wrapping around form
+   ══════════════════════════════════════════════ */
+scene.add(new THREE.AmbientLight(0xfff8f0, 0.8));
+const key = new THREE.DirectionalLight(0xffffff, 1.0);
+key.position.set(3, 5, 6);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xfde8d0, 0.5);
+fill.position.set(-4, 3, 4);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0xf0e0d0, 0.3);
+rim.position.set(0, 2, -5);
+scene.add(rim);
+
+/* ══════════════════════════════════════════════
+   FUZZY SHADER MATERIAL
+   ══════════════════════════════════════════════ */
+const fuzzyVert = `
+varying vec3 vNormal, vViewDir, vWorldPos;
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  vNormal = normalize(normalMatrix * normal);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vViewDir = normalize(-mv.xyz);
+  vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const fuzzyFrag = `
+uniform vec3 uColor;
+varying vec3 vNormal, vViewDir, vWorldPos;
+varying vec2 vUv;
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f*f*(3.0-2.0*f);
+  return mix(mix(hash(i), hash(i+vec2(1,0)), f.x),
+             mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+  float v=0.0, a=0.5;
+  for(int i=0;i<4;i++) { v+=a*noise(p); p*=2.0; a*=0.5; }
+  return v;
+}
+
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  vec3 L = normalize(vec3(3.0, 5.0, 6.0));
+
+  // Fur texture
+  vec2 fuv = vWorldPos.xy * 15.0 + vWorldPos.z * 4.0;
+  float fur = fbm(fuv);
+  float fur2 = fbm(fuv * 2.5 + 7.0);
+
+  // Perturb normal for fuzz
+  vec3 pN = normalize(N + vec3((fur-0.5)*0.12, (fur2-0.5)*0.12, 0.0));
+
+  // Wrap diffuse
+  float diff = pow((dot(pN, L) + 1.0) * 0.5, 0.65);
+
+  // Rim glow (plush edge light)
+  float rim = 1.0 - max(0.0, dot(N, V));
+  float rimGlow = pow(rim, 2.0) * 0.35;
+
+  // SSS
+  float sss = pow(max(0.0, dot(-V, L)), 3.0) * 0.12;
+
+  // Color variation from fur
+  vec3 col = uColor + (fur - 0.5) * 0.03 + fur2 * 0.015;
+
+  vec3 result = col * diff * 0.82 + col * 0.28 + vec3(1.0,0.97,0.93) * rimGlow + vec3(1.0,0.95,0.9) * sss;
+  result += pow(fur2, 6.0) * 0.04; // fiber sparkle
+
+  gl_FragColor = vec4(pow(result, vec3(1.0/2.2)), 1.0);
+}`;
+
+function fuzzyMat(color) {
+  return new THREE.ShaderMaterial({
+    vertexShader: fuzzyVert,
+    fragmentShader: fuzzyFrag,
+    uniforms: { uColor: { value: new THREE.Color(color) } },
+  });
+}
+
+/* ══════════════════════════════════════════════
+   CHARACTER GROUP
+   ══════════════════════════════════════════════ */
+const character = new THREE.Group();
+scene.add(character);
+
+/* ── BODY: lathe geometry with bell/matryoshka profile ── */
+// Reference shape: wide bottom, tapers in slightly, then rounds into a dome head
+// Profile points [radius, height] from bottom to top
+const profilePts = [
+  [0.00, -1.10],  // bottom center
+  [0.80, -1.10],  // bottom flat (wider)
+  [0.95, -1.05],  // bottom corner
+  [1.04, -0.85],  // lower widening
+  [1.08, -0.50],  // widest
+  [1.10, -0.10],  // widest sustained
+  [1.08,  0.20],  // start taper
+  [1.02,  0.50],  // shoulders
+  [0.96,  0.70],  // neck area
+  [0.92,  0.90],  // hood base
+  [0.88,  1.10],  // hood sides
+  [0.82,  1.30],  // hood
+  [0.72,  1.48],  // hood upper
+  [0.56,  1.62],  // dome (rounder)
+  [0.38,  1.73],  // near top (rounder)
+  [0.18,  1.80],  // top curve
+  [0.00,  1.82],  // apex (lower = rounder dome)
+];
+
+const spline = new THREE.SplineCurve(profilePts.map(([r, y]) => new THREE.Vector2(r, y)));
+const bodyPts = spline.getPoints(80).map(p => new THREE.Vector2(Math.max(0.001, p.x), p.y));
+const bodyGeom = new THREE.LatheGeometry(bodyPts, 64);
+const body = new THREE.Mesh(bodyGeom, fuzzyMat(0xede4d8));
+body.scale.z = 0.82; // slightly flatten front-to-back like reference
+character.add(body);
+
+/* ── FACE: smooth skin-toned ellipsoid sitting ON the front surface ── */
+const faceMat = new THREE.MeshStandardMaterial({
+  color: 0xfee8c8, roughness: 0.4, metalness: 0.0,
+  emissive: 0xfadcb0, emissiveIntensity: 0.38,
+});
+// Sphere gives smooth edges that blend with the body contour
+const faceGeom = new THREE.SphereGeometry(1, 48, 48);
+const face = new THREE.Mesh(faceGeom, faceMat);
+face.position.set(0, 0.95, 0.62);
+face.scale.set(0.58, 0.50, 0.20);
+character.add(face);
+
+// Warm light dedicated to illuminating the face evenly
+const faceLight = new THREE.PointLight(0xffeedd, 0.8, 3);
+faceLight.position.set(0, 0.95, 2.0);
+character.add(faceLight);
+
+/* ── HOOD EDGE: very subtle, nearly invisible ── */
+const hoodRingPath = new THREE.EllipseCurve(0, 0, 0.60, 0.52, 0, Math.PI * 2, false, 0);
+const hoodRingPts2D = hoodRingPath.getPoints(64);
+const hoodRingPts3D = hoodRingPts2D.map(p => new THREE.Vector3(p.x, p.y, 0));
+const hoodRingCurve = new THREE.CatmullRomCurve3(hoodRingPts3D, true);
+const hoodRingGeom = new THREE.TubeGeometry(hoodRingCurve, 64, 0.008, 6, true);
+const hoodRing = new THREE.Mesh(hoodRingGeom, fuzzyMat(0xf0e8dd));
+hoodRing.position.set(0, 0.95, 0.64);
+hoodRing.scale.z = 0.4;
+character.add(hoodRing);
+
+/* ══════════════════════════════════════════════
+   FACIAL FEATURES
+   ══════════════════════════════════════════════ */
+const FY = 0.95; // face center Y
+const FZ = 0.84; // Z position: clearly in front of face surface
+
+// ── EYES ──
+const eyeMat = new THREE.MeshStandardMaterial({ color: 0x2a2218, roughness: 0.25 });
+
+function makeEye(x) {
+  const g = new THREE.Group();
+  // Main eye sphere
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.042, 24, 24), eyeMat);
+  eye.scale.set(1, 1.1, 0.4);
+  g.add(eye);
+  // Highlight
+  const hl = new THREE.Mesh(
+    new THREE.SphereGeometry(0.015, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xffffff })
+  );
+  hl.position.set(0.012, 0.015, 0.02);
+  g.add(hl);
+  g.position.set(x, FY + 0.05, FZ);
+  return g;
+}
+
+const leftEye = makeEye(-0.14);
+const rightEye = makeEye(0.14);
+character.add(leftEye);
+character.add(rightEye);
+
+// ── CLOSED EYES (curved lines for blink/sleep) ──
+function makeClosedEye(x) {
+  const curve = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(-0.045, 0.005, 0),
+    new THREE.Vector3(0, -0.02, 0.003),
+    new THREE.Vector3(0.045, 0.005, 0)
+  );
+  const geom = new THREE.TubeGeometry(curve, 16, 0.006, 8, false);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x3a3028, roughness: 0.4 });
+  const m = new THREE.Mesh(geom, mat);
+  m.position.set(x, FY + 0.05, FZ);
+  m.visible = false;
+  return m;
+}
+const leftClosedEye = makeClosedEye(-0.14);
+const rightClosedEye = makeClosedEye(0.14);
+character.add(leftClosedEye);
+character.add(rightClosedEye);
+
+// ── CHEEKS ──
+function makeCheek(x) {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xf0a0a0, roughness: 0.7, transparent: true, opacity: 0.45, depthWrite: false
+  });
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.06, 24, 24), mat);
+  m.position.set(x, FY - 0.05, FZ - 0.03);
+  m.scale.set(1.1, 0.7, 0.2);
+  return m;
+}
+const leftCheek = makeCheek(-0.22);
+const rightCheek = makeCheek(0.22);
+character.add(leftCheek);
+character.add(rightCheek);
+
+// ── MOUTH: curved line ──
+const mouthMat = new THREE.MeshStandardMaterial({ color: 0xb08068, roughness: 0.45 });
+
+function makeMouthGeom(smile = 0.6, w = 0.065) {
+  const c = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(-w, 0, 0),
+    new THREE.Vector3(0, -0.022 * smile, 0.003),
+    new THREE.Vector3(w, 0, 0)
+  );
+  return new THREE.TubeGeometry(c, 16, 0.006, 8, false);
+}
+
+const mouth = new THREE.Mesh(makeMouthGeom(0.6), mouthMat);
+mouth.position.set(0, FY - 0.13, FZ);
+character.add(mouth);
+
+// ── OPEN MOUTH ──
+const openMouthMat = new THREE.MeshStandardMaterial({ color: 0x5a3028, roughness: 0.55 });
+const openMouth = new THREE.Mesh(new THREE.SphereGeometry(0.055, 24, 24), openMouthMat);
+openMouth.position.set(0, FY - 0.13, FZ - 0.01);
+openMouth.scale.set(1, 0, 0.35);
+character.add(openMouth);
+
+// Tongue
+const tongueMat = new THREE.MeshStandardMaterial({ color: 0xd87070, roughness: 0.5 });
+const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 12), tongueMat);
+tongue.position.set(0, FY - 0.15, FZ);
+tongue.scale.set(1, 0, 0.3);
+character.add(tongue);
+
+// ── EYEBROWS (hidden by default, show for expressions) ──
+function makeBrow(x) {
+  const c = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(-0.04, 0, 0),
+    new THREE.Vector3(0, 0.012, 0),
+    new THREE.Vector3(0.04, 0, 0)
+  );
+  const geom = new THREE.TubeGeometry(c, 12, 0.005, 8, false);
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xc0a888, roughness: 0.6, transparent: true, opacity: 0
+  });
+  const m = new THREE.Mesh(geom, mat);
+  m.position.set(x, FY + 0.13, FZ);
+  return m;
+}
+const leftBrow = makeBrow(-0.14);
+const rightBrow = makeBrow(0.14);
+character.add(leftBrow);
+character.add(rightBrow);
+
+/* ══════════════════════════════════════════════
+   EXPRESSION FX: tears, hearts, Z's, vein, sweat
+   ══════════════════════════════════════════════ */
+
+// Tears
+function makeTear(x) {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x88ccee, roughness: 0.1, metalness: 0.15, transparent: true, opacity: 0
+  });
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 12), mat);
+  m.position.set(x, FY, FZ + 0.01);
+  m.scale.set(0.5, 1.8, 0.35);
+  return m;
+}
+const tears = [makeTear(-0.15), makeTear(0.15), makeTear(-0.12), makeTear(0.12)];
+tears.forEach(t => character.add(t));
+
+// Hearts
+function makeHeart() {
+  const s = new THREE.Shape();
+  const r = 0.05;
+  s.moveTo(0, -r * 0.5);
+  s.bezierCurveTo(-r*0.1,-r*0.1,-r,-r*0.1,-r,r*0.4);
+  s.bezierCurveTo(-r,r*0.9,-r*0.1,r*1.1,0,r*0.7);
+  s.bezierCurveTo(r*0.1,r*1.1,r,r*0.9,r,r*0.4);
+  s.bezierCurveTo(r,-r*0.1,r*0.1,-r*0.1,0,-r*0.5);
+  const geom = new THREE.ExtrudeGeometry(s, { depth: 0.01, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.004, bevelSegments: 2 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xff6b8a, roughness: 0.4, transparent: true, opacity: 0 });
+  return new THREE.Mesh(geom, mat);
+}
+const hearts = [];
+for (let i = 0; i < 5; i++) {
+  const h = makeHeart();
+  h.position.set((Math.random()-0.5)*1.6, 1.0+Math.random()*1.0, 0.4+Math.random()*0.3);
+  h.userData = { baseY: h.position.y, baseX: h.position.x, speed: 0.3+Math.random()*0.7, phase: Math.random()*6.28 };
+  character.add(h);
+  hearts.push(h);
+}
+
+// Z marks
+function makeZ(size) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x9ab8d0, roughness: 0.5, transparent: true, opacity: 0 });
+  const g = new THREE.Group();
+  const segs = [[[-1,1],[1,1]],[[1,1],[-1,-1]],[[-1,-1],[1,-1]]];
+  segs.forEach(([a,b]) => {
+    const va = new THREE.Vector3(a[0]*size/2, a[1]*size/2, 0);
+    const vb = new THREE.Vector3(b[0]*size/2, b[1]*size/2, 0);
+    const d = new THREE.Vector3().subVectors(vb, va);
+    const len = d.length();
+    const geom = new THREE.CylinderGeometry(0.005, 0.005, len, 6);
+    const m = new THREE.Mesh(geom, mat);
+    m.position.copy(va).add(d.clone().multiplyScalar(0.5));
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), d.normalize());
+    g.add(m);
+  });
+  return g;
+}
+const zMarks = [makeZ(0.06), makeZ(0.08), makeZ(0.1)];
+zMarks[0].position.set(0.5, 1.55, 0.4);
+zMarks[1].position.set(0.62, 1.78, 0.35);
+zMarks[2].position.set(0.78, 2.05, 0.3);
+zMarks.forEach(z => { z.userData.baseY = z.position.y; character.add(z); });
+
+// Angry vein
+const veinGroup = new THREE.Group();
+const veinMat = new THREE.MeshStandardMaterial({ color: 0xe05040, roughness: 0.5, transparent: true, opacity: 0 });
+for (let i = 0; i < 4; i++) {
+  const a = (i/4)*Math.PI*2 + Math.PI/4;
+  const geom = new THREE.CylinderGeometry(0.005, 0.002, 0.035, 6);
+  const m = new THREE.Mesh(geom, veinMat);
+  m.position.set(Math.cos(a)*0.018, Math.sin(a)*0.018, 0);
+  m.rotation.z = a + Math.PI/2;
+  veinGroup.add(m);
+}
+veinGroup.position.set(0.35, 1.55, 0.5);
+character.add(veinGroup);
+
+// Sweat
+const sweatMat2 = new THREE.MeshStandardMaterial({ color: 0x88ccee, roughness: 0.1, transparent: true, opacity: 0 });
+const sweat = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 12), sweatMat2);
+sweat.position.set(0.4, 1.48, 0.48);
+sweat.scale.set(0.5, 1.2, 0.35);
+character.add(sweat);
+
+/* ══════════════════════════════════════════════
+   ARMS + WEATHER SIGN
+   ══════════════════════════════════════════════ */
+
+// ── Arms (small stubby arms on each side) ──
+const armMat = fuzzyMat(0xe8dfd2);
+
+function makeArm(side) {
+  const armGroup = new THREE.Group();
+
+  // Upper arm
+  const upper = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.08, 0.2, 8, 12),
+    armMat
+  );
+  upper.position.set(0, -0.05, 0);
+  armGroup.add(upper);
+
+  // Hand (round nub)
+  const hand = new THREE.Mesh(
+    new THREE.SphereGeometry(0.09, 16, 16),
+    armMat
+  );
+  hand.position.set(0, -0.2, 0.02);
+  hand.scale.set(1, 0.85, 0.8);
+  armGroup.add(hand);
+
+  // Position at the side of the body
+  const x = side === 'left' ? -0.95 : 0.95;
+  armGroup.position.set(x, 0.15, 0.25);
+  armGroup.rotation.z = side === 'left' ? 0.3 : -0.3; // resting angle
+  armGroup.userData.restRotZ = side === 'left' ? 0.3 : -0.3;
+  armGroup.userData.upRotZ = side === 'left' ? 1.2 : -1.2;
+  armGroup.userData.side = side;
+
+  return armGroup;
+}
+
+const leftArm = makeArm('left');
+const rightArm = makeArm('right');
+character.add(leftArm);
+character.add(rightArm);
+
+// ── Weather Sign (canvas texture) ──
+function createWeatherSignTexture() {
+  const canvas = document.createElement('canvas');
+  const W = 560, H = 480;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const rad = 36;
+
+  // ── Sky gradient background ──
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, W, H, rad);
+  ctx.clip();
+
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#4A9BE8');
+  sky.addColorStop(0.25, '#68B8F8');
+  sky.addColorStop(0.5, '#8ECDF8');
+  sky.addColorStop(1, '#D4ECFF');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // ── Subtle light rays from sun area ──
+  const rayGrad = ctx.createRadialGradient(W - 60, 30, 10, W - 60, 30, 180);
+  rayGrad.addColorStop(0, 'rgba(255, 230, 150, 0.4)');
+  rayGrad.addColorStop(0.4, 'rgba(255, 220, 130, 0.1)');
+  rayGrad.addColorStop(1, 'rgba(255, 220, 130, 0)');
+  ctx.fillStyle = rayGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // ── Sun (smaller, top-right corner) ──
+  const sunX = W - 65, sunY = 55, sunR = 35;
+
+  const glow = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, sunR * 2);
+  glow.addColorStop(0, 'rgba(255, 220, 80, 0.5)');
+  glow.addColorStop(0.3, 'rgba(255, 200, 60, 0.15)');
+  glow.addColorStop(1, 'rgba(255, 200, 60, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, sunR * 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  const sunGrad = ctx.createRadialGradient(sunX - 8, sunY - 8, 3, sunX, sunY, sunR);
+  sunGrad.addColorStop(0, '#FFF2B0');
+  sunGrad.addColorStop(0.4, '#FFD860');
+  sunGrad.addColorStop(1, '#F0A020');
+  ctx.fillStyle = sunGrad;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // ── Small clouds ──
+  ctx.shadowColor = 'rgba(0, 50, 100, 0.06)';
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 3;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.beginPath();
+  ctx.arc(60, 75, 22, 0, Math.PI * 2);
+  ctx.arc(90, 68, 25, 0, Math.PI * 2);
+  ctx.arc(115, 76, 20, 0, Math.PI * 2);
+  ctx.arc(85, 85, 18, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+  ctx.beginPath();
+  ctx.arc(200, 85, 20, 0, Math.PI * 2);
+  ctx.arc(228, 78, 24, 0, Math.PI * 2);
+  ctx.arc(255, 84, 18, 0, Math.PI * 2);
+  ctx.arc(225, 95, 17, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+
+  // ── Glass panel (larger portion for text) ──
+  const panelY = 120;
+  const panelH = H - panelY;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.beginPath();
+  ctx.roundRect(0, panelY, W, panelH, [0, 0, rad, rad]);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(20, panelY);
+  ctx.lineTo(W - 20, panelY);
+  ctx.stroke();
+
+  // ── Location ──
+  ctx.fillStyle = '#6A8AAA';
+  ctx.font = '500 26px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('San Francisco, CA', W / 2, panelY + 40);
+
+  // ── Temperature (massive) ──
+  ctx.fillStyle = '#1a3a5c';
+  ctx.font = '200 160px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('72°', W / 2, panelY + 145);
+
+  // ── Description ──
+  ctx.fillStyle = '#5A7A9A';
+  ctx.font = '500 32px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('Partly Cloudy', W / 2, panelY + 240);
+
+  // ── High / Low ──
+  ctx.font = '600 28px system-ui, -apple-system, sans-serif';
+  const hlRowY = panelY + 290;
+
+  ctx.fillStyle = '#D05030';
+  ctx.fillText('↑ 80°', W / 2 - 65, hlRowY);
+
+  ctx.fillStyle = '#3878B0';
+  ctx.fillText('↓ 58°', W / 2 + 65, hlRowY);
+
+  ctx.restore();
+
+  // ── Card border ──
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(1, 1, W - 2, H - 2, rad);
+  ctx.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+const signTexture = createWeatherSignTexture();
+const signMat = new THREE.MeshBasicMaterial({
+  map: signTexture,
+  transparent: false,
+  side: THREE.DoubleSide,
+});
+const signGeom = new THREE.PlaneGeometry(0.88, 0.75);
+const weatherSign = new THREE.Mesh(signGeom, signMat);
+// Sign will be positioned relative to the right hand
+weatherSign.position.set(0.95, 1.05, 0.65);
+weatherSign.scale.set(0, 0, 1); // hidden initially
+character.add(weatherSign);
+
+// No separate stick needed -- sign is held directly by hand
+
+// Track weather animation state
+let weatherAnim = 0; // 0 = down, 1 = fully up
+let weatherTarget = 0;
+
+/* ══════════════════════════════════════════════
+   EXPRESSION DEFINITIONS
+   ══════════════════════════════════════════════ */
+const EX = {
+  happy:    { eyeOpen:1, eyeScale:1, smile:0.6, openY:0, tongueY:0, browOp:0, browRotL:0, browRotR:0, browDy:0, cheekOp:0.45, cheekCol:0xf0a0a0, tearOp:0, heartOp:0, zOp:0, veinOp:0, sweatOp:0, bounce:0.012, bSpeed:2 },
+  laugh:    { eyeOpen:0, eyeScale:1, smile:1.0, openY:0.7, tongueY:0.3, browOp:0, browRotL:0, browRotR:0, browDy:0, cheekOp:0.75, cheekCol:0xf09090, tearOp:0, heartOp:0, zOp:0, veinOp:0, sweatOp:0, bounce:0.04, bSpeed:9 },
+  cry:      { eyeOpen:0, eyeScale:1, smile:-0.9, openY:0.3, tongueY:0, browOp:0.7, browRotL:0.25, browRotR:-0.25, browDy:0.02, cheekOp:0.3, cheekCol:0xf0a0a0, tearOp:0.8, heartOp:0, zOp:0, veinOp:0, sweatOp:0, bounce:0.02, bSpeed:3 },
+  talk:     { eyeOpen:1, eyeScale:1, smile:0.3, openY:0.5, tongueY:0.2, browOp:0, browRotL:0, browRotR:0, browDy:0, cheekOp:0.4, cheekCol:0xf0a0a0, tearOp:0, heartOp:0, zOp:0, veinOp:0, sweatOp:0, bounce:0.008, bSpeed:2 },
+  surprise: { eyeOpen:1, eyeScale:1.5, smile:0, openY:1.0, tongueY:0, browOp:0.6, browRotL:0, browRotR:0, browDy:0.04, cheekOp:0.5, cheekCol:0xf0a0a0, tearOp:0, heartOp:0, zOp:0, veinOp:0, sweatOp:0.6, bounce:0.025, bSpeed:3 },
+  angry:    { eyeOpen:1, eyeScale:0.85, smile:-0.5, openY:0, tongueY:0, browOp:0.9, browRotL:-0.35, browRotR:0.35, browDy:-0.01, cheekOp:0.7, cheekCol:0xe06050, tearOp:0, heartOp:0, zOp:0, veinOp:0.85, sweatOp:0, bounce:0.015, bSpeed:4 },
+  sleep:    { eyeOpen:0, eyeScale:1, smile:0.25, openY:0, tongueY:0, browOp:0, browRotL:0, browRotR:0, browDy:0, cheekOp:0.4, cheekCol:0xf0a0a0, tearOp:0, heartOp:0, zOp:0.75, veinOp:0, sweatOp:0, bounce:0.018, bSpeed:1.2 },
+  love:     { eyeOpen:0, eyeScale:1, smile:0.9, openY:0, tongueY:0, browOp:0, browRotL:0.15, browRotR:-0.15, browDy:0, cheekOp:0.85, cheekCol:0xf08888, tearOp:0, heartOp:0.85, zOp:0, veinOp:0, sweatOp:0, bounce:0.02, bSpeed:2.5 },
+  silly:    { eyeOpen:1, eyeScale:1.2, smile:0.4, openY:0.5, tongueY:0.8, browOp:0.4, browRotL:0.2, browRotR:-0.15, browDy:0.03, cheekOp:0.55, cheekCol:0xf0a0a0, tearOp:0, heartOp:0, zOp:0, veinOp:0, sweatOp:0, bounce:0.03, bSpeed:4 },
+  weather:  { eyeOpen:1, eyeScale:1, smile:0.7, openY:0, tongueY:0, browOp:0, browRotL:0, browRotR:0, browDy:0, cheekOp:0.5, cheekCol:0xf0a0a0, tearOp:0, heartOp:0, zOp:0, veinOp:0, sweatOp:0, bounce:0.01, bSpeed:2 },
+};
+
+let cur = { ...EX.happy };
+let tgt = { ...EX.happy };
+let exprName = 'happy';
+let time = 0, blinkTimer = 0, nextBlink = 5+Math.random()*3, isBlinking = false, talkCycle = 0;
+let mouseX = 0, mouseY = 0;
+
+function lerp(a, b, t) { return a + (b-a) * t; }
+
+/* ══════════════════════════════════════════════
+   ANIMATION LOOP
+   ══════════════════════════════════════════════ */
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  time += dt;
+
+  // Smooth lerp toward target
+  const rate = 1 - Math.exp(-5 * dt);
+  for (const k of Object.keys(tgt)) {
+    if (typeof tgt[k] === 'number') cur[k] = lerp(cur[k], tgt[k], rate);
+    else cur[k] = tgt[k];
+  }
+
+  const e = cur;
+
+  // ── BLINK ──
+  if (exprName !== 'sleep' && exprName !== 'cry' && exprName !== 'love' && exprName !== 'laugh') {
+    blinkTimer += dt;
+    if (blinkTimer > nextBlink && !isBlinking) {
+      isBlinking = true;
+      setTimeout(() => { isBlinking = false; blinkTimer = 0; nextBlink = 2+Math.random()*3; }, 110);
+    }
+  }
+
+  const showOpen = (isBlinking ? 0 : e.eyeOpen) > 0.3;
+  const showClosed = (!showOpen) || isBlinking;
+
+  // Eyes
+  leftEye.visible = showOpen;
+  rightEye.visible = showOpen;
+  if (showOpen) {
+    const s = e.eyeScale;
+    leftEye.children[0].scale.set(0.9*s, 1.1*s, 0.4);
+    rightEye.children[0].scale.set(0.9*s, 1.1*s, 0.4);
+  }
+  leftClosedEye.visible = showClosed;
+  rightClosedEye.visible = showClosed;
+
+  // Silly cross-eyes
+  if (exprName === 'silly') {
+    leftEye.position.x = -0.14 + 0.035;
+    rightEye.position.x = 0.14 - 0.035;
+    leftEye.position.y = FY + 0.05 + 0.015;
+    rightEye.position.y = FY + 0.05 - 0.008;
+  } else if (!isBlinking) {
+    leftEye.position.x = -0.14;
+    rightEye.position.x = 0.14;
+    leftEye.position.y = FY + 0.05;
+    rightEye.position.y = FY + 0.05;
+  }
+
+  // Mouth
+  mouth.geometry.dispose();
+  mouth.geometry = makeMouthGeom(e.smile);
+
+  let omY = e.openY;
+  if (exprName === 'talk') {
+    talkCycle += 0.18;
+    omY = Math.max(0.05, 0.25 + Math.sin(talkCycle*3.5)*0.25 + Math.sin(talkCycle*8)*0.1);
+  }
+  openMouth.scale.y = omY;
+  openMouth.scale.x = exprName === 'surprise' ? 1.3 : 1;
+  mouth.visible = omY < 0.25;
+  tongue.scale.y = exprName === 'talk' ? omY * 0.3 : e.tongueY;
+
+  // Cheeks
+  leftCheek.material.opacity = e.cheekOp;
+  rightCheek.material.opacity = e.cheekOp;
+  const cc = new THREE.Color(e.cheekCol);
+  leftCheek.material.color.copy(cc);
+  rightCheek.material.color.copy(cc);
+
+  // Brows
+  leftBrow.material.opacity = e.browOp;
+  rightBrow.material.opacity = e.browOp;
+  leftBrow.rotation.z = e.browRotL;
+  rightBrow.rotation.z = e.browRotR;
+  leftBrow.position.y = FY + 0.13 + e.browDy;
+  rightBrow.position.y = FY + 0.13 + e.browDy;
+
+  // Tears
+  tears.forEach((tear, i) => {
+    tear.material.opacity = e.tearOp;
+    if (e.tearOp > 0.05) {
+      const cycle = (time * (2+i*0.4) + i*1.3) % 2.5;
+      tear.position.y = FY - 0.02 - cycle * 0.12;
+      tear.material.opacity = e.tearOp * Math.max(0, 1-cycle/1.8);
+    }
+  });
+
+  // Hearts
+  hearts.forEach(h => {
+    h.material.opacity = e.heartOp;
+    if (e.heartOp > 0.05) {
+      h.position.y = h.userData.baseY + Math.sin(time*h.userData.speed+h.userData.phase)*0.18;
+      h.position.x = h.userData.baseX + Math.sin(time*0.6+h.userData.phase)*0.1;
+      h.rotation.z = Math.sin(time*0.5+h.userData.phase)*0.2;
+      h.scale.setScalar(1+Math.sin(time*3+h.userData.phase)*0.08);
+    }
+  });
+
+  // Z marks
+  zMarks.forEach((z,i) => {
+    z.children.forEach(c => { c.material.opacity = e.zOp; });
+    if (e.zOp > 0.05) {
+      z.position.y = z.userData.baseY + Math.sin(time*0.6+i)*0.07;
+      z.rotation.z = Math.sin(time*0.4+i)*0.1;
+    }
+  });
+
+  // Vein
+  veinGroup.children.forEach(c => { c.material.opacity = e.veinOp; });
+  if (e.veinOp > 0.05) veinGroup.scale.setScalar(1+Math.sin(time*10)*0.1);
+
+  // Sweat
+  sweatMat2.opacity = e.sweatOp;
+  if (e.sweatOp > 0.05) sweat.position.y = 1.48 - Math.abs(Math.sin(time*1.5))*0.07;
+
+  // Body bounce & sway
+  character.position.y = Math.sin(time * e.bSpeed) * e.bounce;
+  character.rotation.y = Math.sin(time * 0.4) * 0.05;
+  character.rotation.z = exprName === 'laugh' ? Math.sin(time*6)*0.02 :
+                          exprName === 'cry' ? Math.sin(time*5)*0.01 : 0;
+
+  // Mouse tracking
+  if (showOpen && exprName !== 'silly') {
+    leftEye.position.x = -0.14 + mouseX * 0.025;
+    rightEye.position.x = 0.14 + mouseX * 0.025;
+    leftEye.position.y = FY + 0.05 + mouseY * 0.012;
+    rightEye.position.y = FY + 0.05 + mouseY * 0.012;
+  }
+
+  // ── WEATHER SIGN ANIMATION ──
+  weatherTarget = exprName === 'weather' ? 1 : 0;
+  weatherAnim = lerp(weatherAnim, weatherTarget, 1 - Math.exp(-3.5 * dt));
+
+  // Camera adjusts to frame sign
+  const camTargetY = exprName === 'weather' ? 1.0 : 0.8;
+  camera.position.y = lerp(camera.position.y, camTargetY, 1 - Math.exp(-3 * dt));
+  camera.lookAt(0, lerp(0.5, 0.6, weatherAnim), 0);
+
+  // Right arm raises to hold sign, left arm stays down
+  const armLerp = Math.min(1, weatherAnim);
+  leftArm.rotation.z = leftArm.userData.restRotZ; // left stays resting
+  rightArm.rotation.z = lerp(rightArm.userData.restRotZ, -1.8, armLerp); // raise high
+  rightArm.position.z = lerp(0.25, 0.4, armLerp);
+  rightArm.position.y = lerp(0.15, 0.65, armLerp);
+  rightArm.position.x = lerp(0.95, 0.85, armLerp);
+
+  // Sign follows right hand position, appears next to raised arm
+  // Sign follows right hand position
+  const signShow = Math.max(0, (weatherAnim - 0.2) / 0.8);
+  weatherSign.visible = signShow > 0.05;
+  weatherSign.scale.set(signShow, signShow, 1);
+  // Position sign at the end of raised right arm
+  weatherSign.position.set(
+    lerp(0.95, 1.15, armLerp),
+    lerp(0.5, 1.1, armLerp),
+    0.65
+  );
+  // Gentle wobble when held up
+  if (signShow > 0.1) {
+    weatherSign.rotation.z = Math.sin(time * 1.5) * 0.02;
+  }
+
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ══════════════════════════════════════════════
+   MOUSE TRACKING (declaration only, listener below)
+   ══════════════════════════════════════════════ */
+addEventListener('mousemove', e => {
+  mouseX = (e.clientX / innerWidth - 0.5) * 2;
+  mouseY = -(e.clientY / innerHeight - 0.5) * 2;
+});
+
+/* ══════════════════════════════════════════════
+   BUTTON HANDLERS
+   ══════════════════════════════════════════════ */
+const buttons = document.querySelectorAll('.btn');
+const label = document.getElementById('expression-label');
+buttons.forEach(btn => {
+  btn.addEventListener('click', () => {
+    const expr = btn.dataset.expr;
+    if (EX[expr]) {
+      tgt = { ...EX[expr] };
+      exprName = expr;
+      buttons.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      label.textContent = expr.toUpperCase();
+    }
+  });
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
